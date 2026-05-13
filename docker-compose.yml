@@ -1,0 +1,88 @@
+services:
+  postgres:
+    image: postgres:15-alpine
+    container_name: twin_postgres
+    environment:
+      POSTGRES_USER: twin
+      POSTGRES_PASSWORD: twin123
+      POSTGRES_DB: twin_db
+    ports:
+      - "5432:5432"
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+      - ./init.sql:/docker-entrypoint-initdb.d/init.sql
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U twin -d twin_db"]
+      interval: 5s
+      timeout: 5s
+      retries: 5
+
+  zookeeper:
+    image: confluentinc/cp-zookeeper:7.5.0
+    container_name: twin_zookeeper
+    environment:
+      ZOOKEEPER_CLIENT_PORT: 2181
+      ZOOKEEPER_TICK_TIME: 2000
+
+  kafka:
+    image: confluentinc/cp-kafka:7.5.0
+    container_name: twin_kafka
+    depends_on:
+      - zookeeper
+    ports:
+      - "9092:9092"
+    environment:
+      KAFKA_BROKER_ID: 1
+      KAFKA_ZOOKEEPER_CONNECT: zookeeper:2181
+      KAFKA_LISTENERS: PLAINTEXT://0.0.0.0:9092
+      KAFKA_ADVERTISED_LISTENERS: PLAINTEXT://kafka:9092
+      KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR: 1
+
+  backend:
+    build: ./backend
+    container_name: twin_backend
+    ports:
+      - "8000:8000"
+    environment:
+      DATABASE_URL: postgresql://twin:twin123@postgres:5432/twin_db
+      KAFKA_BROKER: kafka:9092
+    depends_on:
+      postgres:
+        condition: service_healthy
+      kafka:
+        condition: service_started
+
+  dashboard:
+    build: ./dashboard
+    container_name: twin_dashboard
+    ports:
+      - "8501:8501"
+    environment:
+      API_BASE_URL: http://backend:8000
+    depends_on:
+      - backend
+
+  sensor-simulator:
+    build: ./sensor_simulator
+    container_name: twin_sensor_simulator
+    environment:
+      KAFKA_BROKER: kafka:9092
+    depends_on:
+      - kafka
+
+  spark-streaming:
+    build: ./streaming
+    container_name: twin_spark_streaming
+    environment:
+      KAFKA_BROKER: kafka:9092
+      POSTGRES_HOST: postgres
+      POSTGRES_DB: twin_db
+      POSTGRES_USER: twin
+      POSTGRES_PASSWORD: twin123
+      POSTGRES_PORT: 5432
+    depends_on:
+      - kafka
+      - postgres
+
+volumes:
+  postgres_data:
