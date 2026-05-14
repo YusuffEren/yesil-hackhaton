@@ -46,6 +46,8 @@ services:
     environment:
       DATABASE_URL: postgresql://twin:twin123@postgres:5432/twin_db
       KAFKA_BROKER: kafka:9092
+    volumes:
+      - ./backend:/app
     depends_on:
       postgres:
         condition: service_healthy
@@ -56,9 +58,13 @@ services:
     build: ./dashboard
     container_name: twin_dashboard
     ports:
-      - "8501:8501"
+      - "5173:5173"
     environment:
-      API_BASE_URL: http://backend:8000
+      VITE_API_BASE_URL: http://localhost:8000
+      CHOKIDAR_USEPOLLING: "true"
+    volumes:
+      - ./dashboard:/app
+      - /app/node_modules
     depends_on:
       - backend
 
@@ -67,6 +73,8 @@ services:
     container_name: twin_sensor_simulator
     environment:
       KAFKA_BROKER: kafka:9092
+    volumes:
+      - ./sensor_simulator:/app
     depends_on:
       - kafka
 

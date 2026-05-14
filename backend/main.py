@@ -2,10 +2,11 @@ from fastapi import FastAPI, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel
 from datetime import datetime
-from typing import List
+from typing import List, Optional
 import json
 import os
 import threading
+import time
 
 from kafka import KafkaConsumer
 
@@ -58,6 +59,16 @@ class AlertResponse(BaseModel):
     created_at: datetime
 
 
+class AddDeviceRequest(BaseModel):
+    station_id: str
+    name: Optional[str] = None
+    lat: float
+    lng: float
+    filter_count: Optional[int] = 1
+    initial_oil_saturation: Optional[float] = 0.0
+    initial_water_flow_rate: Optional[float] = 0.0
+
+
 # ---------------------------------------------------------------------------
 # Startup: Veritabanı init + Kafka Consumer Thread
 # ---------------------------------------------------------------------------
@@ -73,40 +84,43 @@ def kafka_consumer_loop():
     KAFKA_BROKER = os.getenv("KAFKA_BROKER", "localhost:9092")
     TOPIC = "sensor-data"
     
-    try:
-        consumer = KafkaConsumer(
-            TOPIC,
-            bootstrap_servers=[KAFKA_BROKER],
-            value_deserializer=lambda m: json.loads(m.decode("utf-8")),
-            auto_offset_reset="latest",
-            group_id="backend-consumer"
-        )
-        
-        print("[BACKEND] Kafka consumer başlatıldı...")
-        
-        for message in consumer:
-            data = message.value
-            try:
-                conn = get_db_connection()
-                cur = conn.cursor()
-                cur.execute("""
-                    INSERT INTO sensor_readings 
-                        (timestamp, station_id, oil_saturation_percentage, water_flow_rate)
-                    VALUES (%s, %s, %s, %s)
-                """, (
-                    data["timestamp"],
-                    data["station_id"],
-                    data["oil_saturation_percentage"],
-                    data["water_flow_rate"]
-                ))
-                conn.commit()
-                cur.close()
-                conn.close()
-            except Exception as e:
-                print(f"[BACKEND] DB yazma hatası: {e}")
-                
-    except Exception as e:
-        print(f"[BACKEND] Kafka consumer hatası: {e}")
+    while True:
+        try:
+            print(f"[BACKEND] Kafka'ya bağlanılıyor: {KAFKA_BROKER}...")
+            consumer = KafkaConsumer(
+                TOPIC,
+                bootstrap_servers=[KAFKA_BROKER],
+                value_deserializer=lambda m: json.loads(m.decode("utf-8")),
+                auto_offset_reset="latest",
+                group_id="backend-consumer"
+            )
+            
+            print("[BACKEND] Kafka consumer başlatıldı!")
+            
+            for message in consumer:
+                data = message.value
+                try:
+                    conn = get_db_connection()
+                    cur = conn.cursor()
+                    cur.execute("""
+                        INSERT INTO sensor_readings 
+                            (timestamp, station_id, oil_saturation_percentage, water_flow_rate)
+                        VALUES (%s, %s, %s, %s)
+                    """, (
+                        data["timestamp"],
+                        data["station_id"],
+                        data["oil_saturation_percentage"],
+                        data["water_flow_rate"]
+                    ))
+                    conn.commit()
+                    cur.close()
+                    conn.close()
+                except Exception as e:
+                    print(f"[BACKEND] DB yazma hatası: {e}")
+                    
+        except Exception as e:
+            print(f"[BACKEND] Kafka consumer bağlantı hatası: {e}. 5 saniye sonra tekrar denenecek...")
+            time.sleep(5)
 
 
 # ---------------------------------------------------------------------------
@@ -202,6 +216,43 @@ def get_station_history(station_id: str, limit: int = 100):
     conn.close()
     
     return rows
+
+
+@app.post("/api/stations")
+def add_station(device: AddDeviceRequest):
+    """Yeni bir filtrasyon cihazı ekler. Başlangıç okuması oluşturur."""
+    conn = get_db_connection()
+    cur = conn.cursor()
+    
+    # Check if station already exists
+    cur.execute("SELECT COUNT(*) as cnt FROM sensor_readings WHERE station_id = %s", (device.station_id,))
+    row = cur.fetchone()
+    if row and row["cnt"] > 0:
+        cur.close()
+        conn.close()
+        raise HTTPException(status_code=400, detail=f"Station {device.station_id} zaten mevcut.")
+    
+    # Insert initial reading
+    cur.execute("""
+        INSERT INTO sensor_readings 
+            (timestamp, station_id, oil_saturation_percentage, water_flow_rate)
+        VALUES (%s, %s, %s, %s)
+    """, (
+        datetime.utcnow(),
+        device.station_id,
+        device.initial_oil_saturation,
+        device.initial_water_flow_rate
+    ))
+    conn.commit()
+    cur.close()
+    conn.close()
+    
+    return {
+        "message": f"Cihaz {device.station_id} başarıyla eklendi.",
+        "station_id": device.station_id,
+        "lat": device.lat,
+        "lng": device.lng
+    }
 
 
 if __name__ == "__main__":

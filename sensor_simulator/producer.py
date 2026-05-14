@@ -25,21 +25,36 @@ TOPIC = 'sensor-data'
 STATIONS = [f"MAN-{i:02d}" for i in range(1, 11)]
 
 # Her istasyonun başlangıç durumu ve artış karakteristiği
-# (Gerçekçi simülasyon için farklı hızlarda kirleniyorlar)
 station_states = {
     station: {
-        'oil_saturation': random.uniform(10.0, 40.0),
-        'increment': random.uniform(0.3, 1.5),  # Her tick'te artış miktarı
+        'oil_saturation': 0.0,
+        'increment': 3.5 if station == 'MAN-01' else 0.2, # MAN-01 hızlı yükselecek
         'flow_rate': random.uniform(50.0, 150.0)
     }
     for station in STATIONS
 }
 
-producer = KafkaProducer(
-    bootstrap_servers=[KAFKA_BROKER],
-    value_serializer=lambda v: json.dumps(v, default=str).encode('utf-8'),
-    key_serializer=lambda k: k.encode('utf-8') if k else None
-)
+MAX_RETRIES = 10
+RETRY_INTERVAL = 5
+
+producer = None
+for attempt in range(1, MAX_RETRIES + 1):
+    try:
+        print(f"[PRODUCER] Kafka'ya bağlanılıyor... Deneme {attempt}/{MAX_RETRIES}")
+        producer = KafkaProducer(
+            bootstrap_servers=[KAFKA_BROKER],
+            value_serializer=lambda v: json.dumps(v, default=str).encode('utf-8'),
+            key_serializer=lambda k: k.encode('utf-8') if k else None
+        )
+        print("[PRODUCER] Kafka'ya başarıyla bağlanıldı!")
+        break
+    except Exception as e:
+        print(f"[PRODUCER] Bağlantı hatası: {e}. {RETRY_INTERVAL} saniye sonra tekrar denenecek...")
+        time.sleep(RETRY_INTERVAL)
+
+if not producer:
+    print("[PRODUCER] Maksimum deneme sayısına ulaşıldı. Çıkılıyor.")
+    exit(1)
 
 
 def generate_sensor_data(station_id: str):
@@ -70,8 +85,8 @@ def generate_sensor_data(station_id: str):
 
 
 def main():
-    print(f"[PRODUCER] Kafka broker: {KAFKA_BROKER}, Topic: {TOPIC}")
-    print("[PRODUCER] 10 istasyon için sensör verisi üretiliyor...")
+    print(f"[PRODUCER-V4] Kafka broker: {KAFKA_BROKER}, Topic: {TOPIC}")
+    print("[PRODUCER-V4] Resetting all stations to 0.0% starting point...")
     print("[INFO] Durdurmak için Ctrl+C basabilirsiniz.\n")
     
     try:
